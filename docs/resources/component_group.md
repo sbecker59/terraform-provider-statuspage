@@ -3,12 +3,15 @@
 page_title: "statuspage_component_group Resource - terraform-provider-statuspage"
 subcategory: ""
 description: |-
-  
+  Manages a group of components on a Statuspage page.
+  ~> Warning: enforce_order works around an API limitation: Statuspage cannot set a component's position. To reorder a group, the provider removes the misplaced components from the group and adds them back in order. While this happens, those components briefly show outside the group on the public status page, and each component moved costs extra API requests, which can hit Statuspage's rate limit on large groups. It also overrides any order set in the Statuspage UI, and the first apply after turning it on may reorder an existing group.
 ---
 
 # statuspage_component_group (Resource)
 
+Manages a group of components on a Statuspage page.
 
+~> **Warning:** `enforce_order` works around an API limitation: Statuspage cannot set a component's position. To reorder a group, the provider removes the misplaced components from the group and adds them back in order. While this happens, those components briefly show outside the group on the public status page, and each component moved costs extra API requests, which can hit Statuspage's rate limit on large groups. It also overrides any order set in the Statuspage UI, and the first apply after turning it on may reorder an existing group.
 
 ## Example Usage
 
@@ -31,7 +34,10 @@ resource "statuspage_component_group" "my_group" {
   page_id     = "my_page_id"
   name        = "My Product"
   description = "All components belonging to My Product"
-  components  = [
+
+  # Display the components in the order of the list below.
+  enforce_order = true
+  components = [
     statuspage_component.api.id,
     statuspage_component.dashboard.id,
   ]
@@ -43,13 +49,14 @@ resource "statuspage_component_group" "my_group" {
 
 ### Required
 
-- `components` (Set of String) An array with the IDs of the components in this group
-- `name` (String) An array with the IDs of the components in this group
+- `components` (List of String) An array with the IDs of the components in this group. Their order is the display order on the status page only when `enforce_order` is `true`.
+- `name` (String) Display name for this component group
 - `page_id` (String) the ID of the page this component group belongs to
 
 ### Optional
 
 - `description` (String) More detailed description for this component group
+- `enforce_order` (Boolean) Keep the components displayed in the order of the `components` list. The Statuspage API cannot set a position, so when the order differs the provider removes the misplaced components from the group and adds them back in order; they briefly appear outside the group on the status page while this happens. Defaults to `false`, which ignores the order of `components`.
 
 ### Read-Only
 
