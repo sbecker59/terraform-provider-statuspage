@@ -282,12 +282,20 @@ func resourceComponentGroupImport(d *schema.ResourceData, m interface{}) ([]*sch
 	return []*schema.ResourceData{d}, err
 }
 
+// componentGroupWarning is shown at the top of the resource documentation.
+const componentGroupWarning = `~> **Warning:** ` + "`enforce_order`" + ` works around an API limitation: Statuspage cannot set a component's position. ` +
+	`To reorder a group, the provider removes the misplaced components from the group and adds them back in order. ` +
+	`While this happens, those components briefly show outside the group on the public status page, ` +
+	`and each component moved costs extra API requests, which can hit Statuspage's rate limit on large groups. ` +
+	`It also overrides any order set in the Statuspage UI, and the first apply after turning it on may reorder an existing group.`
+
 func resourceComponentGroup() *schema.Resource {
 	return &schema.Resource{
-		Create: resourceComponentGroupCreate,
-		Read:   resourceComponentGroupRead,
-		Update: resourceComponentGroupUpdate,
-		Delete: resourceComponentGroupDelete,
+		Description: "Manages a group of components on a Statuspage page.\n\n" + componentGroupWarning,
+		Create:      resourceComponentGroupCreate,
+		Read:        resourceComponentGroupRead,
+		Update:      resourceComponentGroupUpdate,
+		Delete:      resourceComponentGroupDelete,
 		Importer: &schema.ResourceImporter{
 			State: resourceComponentGroupImport,
 		},
