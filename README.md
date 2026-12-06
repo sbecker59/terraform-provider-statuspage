@@ -32,7 +32,7 @@ This provider lets you automate components, incidents, metrics, subscribers, and
 |---|---|
 | `statuspage_page` | Manage settings for an existing Statuspage page (pages cannot be created or deleted through the API) |
 | `statuspage_component` | Create and manage status components (API, website, database, …) |
-| `statuspage_component_group` | Group components into logical sections on your status page |
+| `statuspage_component_group` | Group components into logical sections on your status page, optionally in a fixed display order (`enforce_order`) |
 | `statuspage_incident` | Declare realtime incidents and scheduled maintenance windows |
 | `statuspage_metric_provider` | Connect a metrics source (Datadog, NewRelic, Librato, Pingdom, Self) |
 | `statuspage_subscriber` | Add email or webhook subscribers to your status page |
@@ -109,7 +109,30 @@ resource "statuspage_component" "api" {
 }
 ```
 
-### 4 — Declare an incident
+### 4 — Group components
+
+```hcl
+resource "statuspage_component" "dashboard" {
+  page_id = "your_page_id"
+  name    = "Dashboard"
+}
+
+resource "statuspage_component_group" "product" {
+  page_id = "your_page_id"
+  name    = "My Product"
+
+  # Optional: display the components in the order of the list.
+  enforce_order = true
+  components = [
+    statuspage_component.api.id,
+    statuspage_component.dashboard.id,
+  ]
+}
+```
+
+The Statuspage API cannot set a component's position, so `enforce_order` reorders a group by removing the misplaced components and adding them back. They briefly show outside the group on the public page while this happens. See the [resource documentation](https://registry.terraform.io/providers/sbecker59/statuspage/latest/docs/resources/component_group) before turning it on.
+
+### 5 — Declare an incident
 
 ```hcl
 resource "statuspage_incident" "outage" {
@@ -127,7 +150,7 @@ resource "statuspage_incident" "outage" {
 }
 ```
 
-### 5 — Query existing data
+### 6 — Query existing data
 
 ```hcl
 data "statuspage_pages" "my_page" {
