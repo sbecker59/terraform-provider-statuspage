@@ -30,7 +30,17 @@ func resourceComponentGroupRead(d *schema.ResourceData, m interface{}) error {
 
 	d.Set("description", componentGroups.GetDescription())
 	d.Set("name", componentGroups.GetName())
-	d.Set("components", componentGroups.GetComponents())
+
+	// The API returns components in their display order. Unless the order is
+	// enforced, keep the order already known in state when the members are the
+	// same, so that ordering alone is never reported as drift.
+	components := componentGroups.GetComponents()
+	if !d.Get("enforce_order").(bool) {
+		if prior := toStringList(d.Get("components").([]interface{})); sameMembers(prior, components) {
+			components = prior
+		}
+	}
+	d.Set("components", components)
 
 	return nil
 }
@@ -43,17 +53,12 @@ func resourceComponentGroupCreate(d *schema.ResourceData, m interface{}) error {
 
 	name := d.Get("name").(string)
 	description := d.Get("description").(string)
-
-	components := d.Get("components").(*schema.Set).List()
-	c := make([]string, len(components))
-	for i, v := range components {
-		c[i] = fmt.Sprint(v)
-	}
+	components := toStringList(d.Get("components").([]interface{}))
 
 	var componentGroup sp.PostPagesPageIdComponentGroupsComponentGroup
 
 	componentGroup.SetName(name)
-	componentGroup.SetComponents(c)
+	componentGroup.SetComponents(components)
 	componentGroup.SetDescription(description)
 
 	o := *sp.NewPostPagesPageIdComponentGroups()
@@ -68,44 +73,180 @@ func resourceComponentGroupCreate(d *schema.ResourceData, m interface{}) error {
 
 	d.SetId(resp.GetId())
 
+	if d.Get("enforce_order").(bool) {
+		if err := reorderComponentGroup(d, m, components); err != nil {
+			return err
+		}
+	}
+
 	return resourceComponentGroupRead(d, m)
 
 }
 
 func resourceComponentGroupUpdate(d *schema.ResourceData, m interface{}) error {
+	components := toStringList(d.Get("components").([]interface{}))
 
+	if err := patchComponentGroup(d, m, components); err != nil {
+		return err
+	}
+
+	if d.Get("enforce_order").(bool) {
+		if err := reorderComponentGroup(d, m, components); err != nil {
+			return err
+		}
+	}
+
+	return resourceComponentGroupRead(d, m)
+}
+
+// patchComponentGroup sends the group's name and description with the given
+// list of member components.
+func patchComponentGroup(d *schema.ResourceData, m interface{}, components []string) error {
 	providerConf := m.(*ProviderConfiguration)
 	statuspageClientV1 := providerConf.StatuspageClientV1
 	authV1 := providerConf.AuthV1
 
 	name := d.Get("name").(string)
-	description := d.Get("description").(string)
-
-	components := d.Get("components").(*schema.Set).List()
-	c := make([]string, len(components))
-	for i, v := range components {
-		c[i] = fmt.Sprint(v)
-	}
 
 	var componentGroup sp.PatchPagesPageIdComponentGroupsComponentGroup
 
 	componentGroup.SetName(name)
-	componentGroup.SetComponents(c)
-	componentGroup.SetDescription(description)
+	componentGroup.SetComponents(components)
+	componentGroup.SetDescription(d.Get("description").(string))
 
 	o := *sp.NewPatchPagesPageIdComponentGroups()
 	o.SetComponentGroup(componentGroup)
 
 	log.Printf("[INFO] Update Status Page componant group '%s'", name)
-	resp, _, err := statuspageClientV1.ComponentGroupsAPI.PatchPagesPageIdComponentGroupsId(authV1, d.Get("page_id").(string), d.Id()).PatchPagesPageIdComponentGroups(o).Execute()
+	_, _, err := statuspageClientV1.ComponentGroupsAPI.PatchPagesPageIdComponentGroupsId(authV1, d.Get("page_id").(string), d.Id()).PatchPagesPageIdComponentGroups(o).Execute()
 
 	if err != nil {
 		return TranslateClientErrorDiag(err, "failed to update component group using Status Page API")
 	}
 
-	d.SetId(resp.GetId())
+	return nil
+}
 
-	return resourceComponentGroupRead(d, m)
+// reorderComponentGroup makes the group's display order match want.
+//
+// The Statuspage API offers no way to set a component's position, and it
+// ignores the order of the components list on update. What it does do is
+// append a component to the end of the group when it is added. So the
+// components that are out of place are removed from the group, then added
+// back one at a time in the wanted order.
+func reorderComponentGroup(d *schema.ResourceData, m interface{}, want []string) error {
+	current, err := getComponentGroupOrder(d, m)
+	if err != nil {
+		return err
+	}
+
+	keep := orderedPrefixLen(current, want)
+	if keep == len(want) && len(current) == len(want) {
+		return nil
+	}
+
+	log.Printf("[INFO] Reordering Status Page component group '%s': moving %d component(s) to the end", d.Id(), len(want)-keep)
+
+	// Components must never be empty in a request, so always keep at least one.
+	start := keep
+	if start < 1 {
+		start = 1
+	}
+	for n := start; n <= len(want); n++ {
+		if err := patchComponentGroup(d, m, want[:n]); err != nil {
+			return err
+		}
+	}
+
+	got, err := getComponentGroupOrder(d, m)
+	if err != nil {
+		return err
+	}
+	if !equalStrings(got, want) {
+		return fmt.Errorf("component group %s: Statuspage did not apply the requested order: want %v, got %v", d.Id(), want, got)
+	}
+
+	return nil
+}
+
+func getComponentGroupOrder(d *schema.ResourceData, m interface{}) ([]string, error) {
+	providerConf := m.(*ProviderConfiguration)
+
+	group, _, err := providerConf.StatuspageClientV1.ComponentGroupsAPI.GetPagesPageIdComponentGroupsId(providerConf.AuthV1, d.Get("page_id").(string), d.Id()).Execute()
+	if err != nil {
+		return nil, TranslateClientErrorDiag(err, "failed to get component group using Status Page API")
+	}
+
+	return group.GetComponents(), nil
+}
+
+// orderedPrefixLen returns the length of the longest prefix of want whose
+// elements all appear in current, in the same relative order. Those can stay
+// where they are; every component after them has to be moved to the end.
+func orderedPrefixLen(current, want []string) int {
+	index := make(map[string]int, len(current))
+	for i, id := range current {
+		index[id] = i
+	}
+
+	last := -1
+	for n, id := range want {
+		i, ok := index[id]
+		if !ok || i <= last {
+			return n
+		}
+		last = i
+	}
+
+	return len(want)
+}
+
+func toStringList(values []interface{}) []string {
+	out := make([]string, len(values))
+	for i, v := range values {
+		out[i] = fmt.Sprint(v)
+	}
+	return out
+}
+
+func sameMembers(a, b []string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	count := make(map[string]int, len(a))
+	for _, v := range a {
+		count[v]++
+	}
+	for _, v := range b {
+		if count[v] == 0 {
+			return false
+		}
+		count[v]--
+	}
+	return true
+}
+
+func equalStrings(a, b []string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i] != b[i] {
+			return false
+		}
+	}
+	return true
+}
+
+// suppressComponentsOrderDiff ignores a change in the order of components
+// unless enforce_order is set.
+func suppressComponentsOrderDiff(_, _, _ string, d *schema.ResourceData) bool {
+	if d.Get("enforce_order").(bool) {
+		return false
+	}
+
+	o, n := d.GetChange("components")
+	return sameMembers(toStringList(o.([]interface{})), toStringList(n.([]interface{})))
 }
 
 func resourceComponentGroupDelete(d *schema.ResourceData, m interface{}) error {
@@ -133,6 +274,7 @@ func resourceComponentGroupImport(d *schema.ResourceData, m interface{}) ([]*sch
 	log.Printf("[INFO] Importing Component Group %s from Page %s", componentGroupID, pageID)
 
 	d.Set("page_id", pageID)
+	d.Set("enforce_order", false)
 	d.SetId(componentGroupID)
 
 	err := resourceComponentGroupRead(d, m)
@@ -158,7 +300,7 @@ func resourceComponentGroup() *schema.Resource {
 			},
 			"name": {
 				Type:        schema.TypeString,
-				Description: "An array with the IDs of the components in this group",
+				Description: "Display name for this component group",
 				Required:    true,
 			},
 			"description": {
@@ -167,13 +309,19 @@ func resourceComponentGroup() *schema.Resource {
 				Optional:    true,
 			},
 			"components": {
-				Type:        schema.TypeSet,
-				Description: "An array with the IDs of the components in this group",
-				Required:    true,
-				Set:         schema.HashString,
+				Type:             schema.TypeList,
+				Description:      "An array with the IDs of the components in this group. Their order is the display order on the status page only when `enforce_order` is `true`.",
+				Required:         true,
+				DiffSuppressFunc: suppressComponentsOrderDiff,
 				Elem: &schema.Schema{
 					Type: schema.TypeString,
 				},
+			},
+			"enforce_order": {
+				Type:        schema.TypeBool,
+				Description: "Keep the components displayed in the order of the `components` list. The Statuspage API cannot set a position, so when the order differs the provider removes the misplaced components from the group and adds them back in order; they briefly appear outside the group on the status page while this happens. Defaults to `false`, which ignores the order of `components`.",
+				Optional:    true,
+				Default:     false,
 			},
 		},
 	}
